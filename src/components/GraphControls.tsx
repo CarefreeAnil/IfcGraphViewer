@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion';
 import { Search, Filter, Box, Layers, Building, Hash, Link2, ChevronDown, ChevronLeft, ChevronRight, Download, Gauge, X } from 'lucide-react';
 import { NodeType, GraphNode } from '@/types/graph';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -93,7 +93,15 @@ export function GraphControls({
   const [showFilterDrawer, setShowFilterDrawer] = useState(false);
   const [showLoDMenu, setShowLoDMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showMobileSearch, setShowMobileSearch] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (showMobileSearch) {
+      mobileSearchInputRef.current?.focus();
+    }
+  }, [showMobileSearch]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -176,11 +184,155 @@ export function GraphControls({
     <motion.div
       initial={{ opacity: 0, y: -20 }}
       animate={{ opacity: 1, y: 0 }}
-      className="pointer-events-none absolute left-2 right-2 top-2 z-[70] flex flex-col gap-2 sm:left-4 sm:right-60 sm:top-4 sm:gap-3"
+      className="pointer-events-none absolute left-2 right-2 top-2 z-[70] flex flex-col gap-2 lg:left-4 lg:right-60 lg:top-4 lg:gap-3"
     >
       {/* Top Bar: Search, LoD, Export, Filter Button */}
       <div className="pointer-events-auto w-full pb-1">
-        <div className="hidden flex-wrap items-center gap-2 [&>*]:shrink-0 sm:flex sm:min-w-max sm:flex-nowrap">
+        <div className="flex items-center gap-1 lg:hidden">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => setShowMobileSearch((open) => !open)}
+            aria-label="Search nodes"
+            aria-pressed={showMobileSearch}
+            title="Search nodes"
+            className={`h-11 w-11 shrink-0 bg-card/95 ${showMobileSearch ? 'border-primary text-primary' : ''}`}
+          >
+            <Search className="h-4 w-4" />
+          </Button>
+
+          {onLoDChange && (
+            <div className="relative">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                onClick={() => {
+                  setShowLoDMenu((open) => !open);
+                  setShowExportMenu(false);
+                }}
+                aria-label={`Level of detail: ${getLoDLabel(graphLoD)}`}
+                title={`Level of detail: ${getLoDLabel(graphLoD)}`}
+                className="relative h-11 w-11 bg-card/95"
+              >
+                <Gauge className="h-4 w-4" />
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground">
+                  {graphLoD}
+                </span>
+              </Button>
+              {showLoDMenu && (
+                <div className="absolute left-0 top-full z-[80] mt-2 w-56 rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
+                  <p className="px-2 py-1.5 text-sm font-semibold">Level of detail</p>
+                  {[4, 3, 2, 1].map((lod) => (
+                    <button
+                      key={lod}
+                      type="button"
+                      onClick={() => {
+                        onLoDChange(lod as 1 | 2 | 3 | 4 | 5);
+                        setShowLoDMenu(false);
+                      }}
+                      className={`w-full rounded-sm px-2 py-2 text-left text-sm hover:bg-accent ${
+                        graphLoD === lod ? 'font-semibold text-primary' : ''
+                      }`}
+                    >
+                      {getLoDLabel(lod as 1 | 2 | 3 | 4 | 5)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {onExport && (
+            <div className="relative">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                onClick={() => {
+                  setShowExportMenu((open) => !open);
+                  setShowLoDMenu(false);
+                }}
+                aria-label="Export graph"
+                title="Export graph"
+                className="h-11 w-11 bg-card/95"
+              >
+                <Download className="h-4 w-4" />
+              </Button>
+              {showExportMenu && (
+                <div className="absolute left-0 top-full z-[80] mt-2 w-56 rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
+                  <p className="px-2 py-1.5 text-sm font-semibold">Export format</p>
+                  {([
+                    ['json', 'Export as JSON'],
+                    ['csv-nodes', 'Export Nodes as CSV'],
+                    ['csv-edges', 'Export Edges as CSV'],
+                    ['png', 'Export Graph as PNG'],
+                  ] as const).map(([format, label]) => (
+                    <button
+                      key={format}
+                      type="button"
+                      onClick={() => {
+                        onExport(format);
+                        setShowExportMenu(false);
+                      }}
+                      className="w-full rounded-sm px-2 py-2 text-left text-sm hover:bg-accent"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => setShowFilterDrawer((open) => !open)}
+            aria-label={`Filters${activeFilterCount > 0 ? `, ${activeFilterCount} active` : ''}`}
+            title="Filters"
+            className="relative h-11 w-11 bg-card/95"
+          >
+            <Filter className="h-4 w-4" />
+            {activeFilterCount > 0 && (
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground">
+                {activeFilterCount}
+              </span>
+            )}
+          </Button>
+        </div>
+
+        {showMobileSearch && (
+          <div className="mt-2 flex items-center gap-1 rounded-md border border-border bg-card/95 p-1 lg:hidden">
+            <Search className="ml-1 h-4 w-4 shrink-0 text-muted-foreground" />
+            <input
+              ref={mobileSearchInputRef}
+              type="text"
+              aria-label="Search nodes"
+              placeholder="Search nodes..."
+              value={searchQuery}
+              onChange={(event) => onSearchChange(event.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            />
+            {searchNavigation}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => setShowMobileSearch(false)}
+              aria-label="Close search"
+              title="Close search"
+              className="h-9 w-9 shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        )}
+
+        <div className="hidden flex-wrap items-center gap-2 [&>*]:shrink-0 lg:flex lg:min-w-max lg:flex-nowrap">
         {/* Search */}
         <div className="flex shrink-0 items-center gap-1">
           <div className="relative">
@@ -239,34 +391,6 @@ export function GraphControls({
                         <div>
                           <p className="text-xs font-medium mb-0.5">Reduction: <span className="text-primary">{getLoDDescription(4).nodeReductionEstimate}</span></p>
                           <p className="text-xs text-muted-foreground">of geometry filtered</p>
-                        </div>
-                        <div className="flex items-center gap-2 sm:hidden">
-                          <div className="relative min-w-0 flex-1">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                            <input
-                              ref={searchInputRef}
-                              type="text"
-                              placeholder="Search nodes..."
-                              value={searchQuery}
-                              onChange={(e) => onSearchChange(e.target.value)}
-                              onKeyDown={handleSearchKeyDown}
-                              className="w-full rounded-md border border-border bg-card/95 py-2.5 pl-10 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/40"
-                            />
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setShowFilterDrawer(!showFilterDrawer)}
-                            className="relative shrink-0 gap-2 bg-card/95 px-3 text-xs"
-                          >
-                            <Filter className="h-3.5 w-3.5" />
-                            Options
-                            {activeFilterCount > 0 && (
-                              <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-bold text-primary-foreground">
-                                {activeFilterCount}
-                              </span>
-                            )}
-                          </Button>
                         </div>
                       </div>
                     </TooltipContent>
@@ -495,8 +619,7 @@ export function GraphControls({
         >
           {/* Panel Header */}
           <div className="flex items-center justify-between px-3 py-2.5 border-b border-border">
-            <h3 className="text-xs font-semibold text-foreground sm:hidden">Graph options</h3>
-            <h3 className="hidden text-xs font-semibold text-foreground sm:block">Filters</h3>
+            <h3 className="text-xs font-semibold text-foreground">Filters</h3>
             {activeFilterCount > 0 && (
               <span className="text-[10px] text-muted-foreground">
                 {activeFilterCount} active
@@ -511,29 +634,6 @@ export function GraphControls({
           </div>
 
           <div className="p-3 space-y-4">
-            {/* LoD is placed in the bottom sheet on mobile to keep the graph unobstructed. */}
-            {onLoDChange && (
-              <div className="space-y-1.5 border-b border-border pb-3 sm:hidden">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Level of Detail
-                </p>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {[4, 3, 2, 1].map((lod) => (
-                    <button
-                      key={lod}
-                      onClick={() => onLoDChange(lod as 1 | 2 | 3 | 4 | 5)}
-                      className={`rounded-md border px-2 py-2 text-left text-[11px] transition-colors ${
-                        graphLoD === lod
-                          ? 'border-primary bg-primary/10 font-semibold text-primary'
-                          : 'border-border bg-muted/40 text-foreground hover:bg-muted'
-                      }`}
-                    >
-                      {getLoDLabel(lod as 1 | 2 | 3 | 4 | 5)}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
             {/* ── Node Types ── */}
             <div className="space-y-1.5">
               <p className="text-[9px] font-semibold text-muted-foreground uppercase tracking-wider">

@@ -1,7 +1,7 @@
 import { useCallback, useRef, useEffect, useState, useMemo } from 'react';
 import ForceGraph2D, { ForceGraphMethods, NodeObject } from 'react-force-graph-2d';
 import { toast } from 'sonner';
-import { ZoomIn, ZoomOut, Maximize2, Minimize2, Crosshair, X } from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize2, Minimize2, Crosshair, RotateCcw, X } from 'lucide-react';
 import { GraphData, GraphEdge, GraphNode, NodeType } from '@/types/graph';
 import { getEntityColor, getEntityDisplayName } from '@/lib/ifcSchema';
 import { applyLoD, LoDLevel, GraphLoD, getLoDConfig, isAuxiliaryType } from '@/lib/graphLoD';
@@ -1783,31 +1783,34 @@ export function GraphVisualization({
       </div>
 
       {/* Control Buttons — consolidated single absolute div */}
-      <div className="absolute top-4 right-4 z-20 flex w-56 flex-col items-end gap-2">
+      <div className="absolute top-4 right-4 z-20 flex w-56 flex-col items-end gap-2 max-lg:fixed max-lg:right-2 max-lg:top-16">
         <div className="flex w-full flex-wrap justify-end gap-2 items-center">
           {/* Reset Graph — always visible */}
           <button
             onClick={handleResetGraph}
-            className="rounded-md bg-secondary px-3 py-2 text-xs font-medium text-secondary-foreground shadow-sm transition-colors hover:bg-secondary/90"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-secondary p-0 text-xs font-medium text-secondary-foreground shadow-sm transition-colors hover:bg-secondary/90 lg:h-auto lg:w-auto lg:px-3 lg:py-2"
             title="Reset graph view and clear selections"
+            aria-label="Reset graph"
           >
-            Reset Graph
+            <RotateCcw className="h-4 w-4 lg:hidden" />
+            <span className="hidden lg:inline">Reset Graph</span>
           </button>
 
           <button
             onClick={toggleFullscreen}
-            className="rounded-md bg-secondary px-3 py-2 text-xs font-medium text-secondary-foreground shadow-sm transition-colors hover:bg-secondary/90"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-secondary p-0 text-xs font-medium text-secondary-foreground shadow-sm transition-colors hover:bg-secondary/90 lg:h-auto lg:w-auto lg:px-3 lg:py-2"
             title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
           >
             <span className="inline-flex items-center gap-1.5">
               {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              <span className="hidden lg:inline">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
             </span>
           </button>
 
           {/* Isolation controls */}
           {isolationMode && (
-            <>
+            <div className="flex w-full flex-wrap justify-end gap-2 max-lg:basis-full">
               <div className="flex overflow-hidden rounded-md border border-border text-xs font-medium shadow-sm">
                 <button
                   onClick={() => setIsolationHops(1)}
@@ -1828,12 +1831,12 @@ export function GraphVisualization({
               >
                 Exit Isolation
               </button>
-            </>
+            </div>
           )}
 
           {/* Isolate + Show Path — when node selected, not in isolation, not in path mode */}
           {!isolationMode && !showPathToRoot && selectedNodeId && (
-            <>
+            <div className="flex w-full flex-wrap justify-end gap-2 max-lg:basis-full">
               <button
                 onClick={handleIsolate}
                 disabled={!canIsolate}
@@ -1854,17 +1857,19 @@ export function GraphVisualization({
               >
                 Show Path to Project
               </button>
-            </>
+            </div>
           )}
 
           {/* Clear Path */}
           {!isolationMode && showPathToRoot && (
-            <button
-              onClick={handleClearPathToRoot}
-              className="rounded-md bg-secondary px-3 py-2 text-xs font-medium text-secondary-foreground shadow-sm transition-colors hover:bg-secondary/80"
-            >
-              Clear Path to Project
-            </button>
+            <div className="flex w-full justify-end max-lg:basis-full">
+              <button
+                onClick={handleClearPathToRoot}
+                className="rounded-md bg-secondary px-3 py-2 text-xs font-medium text-secondary-foreground shadow-sm transition-colors hover:bg-secondary/80"
+              >
+                Clear Path to Project
+              </button>
+            </div>
           )}
         </div>
 
