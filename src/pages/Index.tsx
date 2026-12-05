@@ -85,6 +85,7 @@ const Index = () => {
   const [selectedIFC5RawPath, setSelectedIFC5RawPath] = useState<string | null>(null);
   const [highlightedTypes, setHighlightedTypes] = useState<NodeType[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchExpanded, setSearchExpanded] = useState(false);
   const [activeSearchMatch, setActiveSearchMatch] = useState(-1);
   const [graphResetToken, setGraphResetToken] = useState(0);
   const [graphLoD, setGraphLoD] = useState<1 | 2 | 3 | 4>(2); // Default to LoD2 (Minimal)
@@ -108,7 +109,6 @@ const Index = () => {
     filteredNodes: 0,
     filteredEdges: 0,
   });
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const graphCanvasRef = useRef<HTMLCanvasElement>(null);
   const graphPanelRef = useRef<HTMLDivElement>(null);
   const ifcFileBufferRef = useRef<ArrayBuffer | undefined>(undefined);
@@ -685,7 +685,7 @@ const Index = () => {
     {
       ...DEFAULT_SHORTCUTS.SEARCH,
       action: () => {
-        searchInputRef.current?.focus();
+        setSearchExpanded(true);
       },
     },
     {
@@ -1135,6 +1135,8 @@ const Index = () => {
                       <GraphControls
                         searchQuery={searchQuery}
                         onSearchChange={setSearchQuery}
+                        searchExpanded={searchExpanded}
+                        onSearchExpandedChange={setSearchExpanded}
                         searchMatchCount={globalSearchMatches.length}
                         activeSearchMatch={activeSearchMatch}
                         onSearchNavigate={handleSearchNavigate}
@@ -1148,7 +1150,6 @@ const Index = () => {
                         relationshipFilters={relationshipFilters}
                         onRelationshipFilterChange={handleRelationshipFilterChange}
                         fullscreenTargetRef={graphPanelRef}
-                        searchInputRef={searchInputRef}
                         onExport={(format) => {
                           const { nodes, edges } = parsedData.graphData;
                           switch (format) {
