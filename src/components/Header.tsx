@@ -150,10 +150,12 @@ export function Header({ hasData, onReset, validation, hasErrors, onValidate, is
                     variant="outline"
                     size="sm"
                     onClick={handleNavigateToValidation}
-                    className="hidden gap-2 px-2 lg:flex lg:px-3"
+                    className="gap-2 px-2 lg:px-3"
+                    aria-label={parsedData?.validation ? 'View validation results' : 'Validate IFC file'}
+                    title={parsedData?.validation ? 'View validation results' : 'Validate IFC file'}
                   >
                     <CheckSquare className="w-4 h-4" />
-                    <span>{parsedData?.validation ? 'Validation Results' : 'Validate'}</span>
+                    <span className="hidden lg:inline">{parsedData?.validation ? 'Validation Results' : 'Validate'}</span>
                   </Button>
                 )}
                 <button
