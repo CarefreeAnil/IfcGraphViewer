@@ -903,7 +903,7 @@ const Index = () => {
         learningSample={learningSample}
       />
 
-      <main className="pt-12 pb-16 lg:pt-20 lg:pb-0 h-screen">
+      <main className="pt-12 pb-16 lg:pt-20 lg:pb-0 h-screen overflow-y-auto">
         <AnimatePresence mode="wait">
           {!parsedData ? (
             <motion.div
@@ -911,11 +911,11 @@ const Index = () => {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="relative flex h-full flex-col items-center justify-center overflow-hidden px-4 py-10"
+              className="relative flex h-full flex-col items-center justify-start overflow-y-auto overflow-x-hidden px-4 py-10 sm:justify-center"
             >
               <div className="pointer-events-none absolute inset-0 grid-pattern opacity-30" aria-hidden="true" />
               <div className="relative z-10 w-full max-w-2xl text-center">
-                <h2 className="text-4xl font-semibold tracking-tight text-foreground sm:text-5xl">
+                <h2 className="text-2xl font-semibold tracking-tight text-foreground sm:text-4xl lg:text-5xl">
                   Transform building data into a <span className="text-primary">living graph.</span>
                 </h2>
                 <p className="mx-auto mt-5 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">
@@ -957,7 +957,7 @@ const Index = () => {
                 About this application
               </button>
 
-              <div className="relative z-10 mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-3 border-t border-border/70 pt-4">
+              <div className="relative z-10 mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-4 border-t border-border/70 pt-4 pb-4">
                 <a
                   href="https://www.theseus.fi/items/8e50e9a3-9cd0-4dab-8f6a-9ae48a10ba00"
                   target="_blank"
