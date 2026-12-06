@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef, useDeferredValue } from 'react';
+import { buildHeaderSection, buildIfcExport } from '@/lib/ifcExport';
 import { Copy, ChevronDown, ChevronRight, Search, Hash, ArrowDown, ArrowUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -840,34 +841,7 @@ export const IFCBrowser = ({ nodes, edges, selectedNodeId, onNodeSelect, metadat
             size="sm"
             variant="ghost"
             onClick={() => {
-              const lines: string[] = [];
-              lines.push('ISO-10303-21;');
-              lines.push('HEADER;');
-
-              // Use metadata header if available, otherwise use defaults
-              const header = metadata?.ifcHeader;
-              const fileDesc = header?.fileDescription || 'ViewDefinition [CoordinationView]';
-              const fileName = header?.fileName || 'exported.ifc';
-              const fileSchema = header?.fileSchema || 'IFC2X3';
-              const timeStamp = header?.timeStamp || '';
-
-              lines.push(`FILE_DESCRIPTION(('${fileDesc}'),'2;1');`);
-              // Include timestamp in FILE_NAME if available
-              if (timeStamp) {
-                lines.push(`FILE_NAME('${fileName}','${timeStamp}','','','','','');`);
-              } else {
-                lines.push(`FILE_NAME('${fileName}','','','','','','');`);
-              }
-              lines.push(`FILE_SCHEMA(('${fileSchema}'));`);
-              lines.push('ENDSEC;');
-              lines.push('');
-              lines.push('DATA;');
-              for (const node of sortedNodes) {
-                lines.push(buildPlainIFCLine(node));
-              }
-              lines.push('ENDSEC;');
-              lines.push('END-ISO-10303-21;');
-              copyToClipboard(lines.join('\n'));
+              copyToClipboard(buildIfcExport(metadata?.ifcHeader, sortedNodes, buildPlainIFCLine));
             }}
             className="h-7"
           >
@@ -937,21 +911,9 @@ export const IFCBrowser = ({ nodes, edges, selectedNodeId, onNodeSelect, metadat
                 <div>ISO-10303-21;</div>
                 {isHeaderExpanded ? (
                   <>
-                    <div>HEADER;</div>
-                    {metadata?.ifcHeader?.fullHeader ? (
-                      <>
-                        {metadata.ifcHeader.fullHeader.split('\n').map((line: string, idx: number) => (
-                          <div key={idx}>{line}</div>
-                        ))}
-                      </>
-                    ) : (
-                      <>
-                        <div>FILE_DESCRIPTION((<span className={SYNTAX_COLORS.string}>'{metadata?.ifcHeader?.fileDescription || 'ViewDefinition [CoordinationView]'}'</span>),'2;1');</div>
-                        <div>FILE_NAME(<span className={SYNTAX_COLORS.string}>'{metadata?.ifcHeader?.fileName || ''}'</span>,'','','','','','');</div>
-                        <div>FILE_SCHEMA((<span className={SYNTAX_COLORS.string}>'{metadata?.ifcHeader?.fileSchema || 'IFC2X3'}'</span>));</div>
-                      </>
-                    )}
-                    <div>ENDSEC;</div>
+                    {buildHeaderSection(metadata?.ifcHeader).map((line, idx) => (
+                      <div key={idx}>{line}</div>
+                    ))}
                     <div className="my-1"></div>
                   </>
                 ) : null}
