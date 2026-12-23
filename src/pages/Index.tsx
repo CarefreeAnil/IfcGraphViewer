@@ -35,6 +35,7 @@ import { useIFCWorker } from '@/hooks/useIFCWorker';
 import { exportToJSON, exportNodesToCSV, exportEdgesToCSV, exportToSTEP, exportToPNG } from '@/lib/exportUtils';
 import { logger } from '@/utils/logger';
 import { useIFC5Viewer } from '@/hooks/useIFC5Viewer';
+import { ViewCube, type ViewCubeHandle } from '@/components/viewer/ViewCube';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useUIState } from '@/contexts/UIStateContext';
 import { nodeMatchesSearch } from '@/lib/graphSearch';
@@ -299,11 +300,22 @@ const Index = () => {
   }, [parsedData, handleIFC5NodeSelect]);
 
   // IFC5 3D Viewer hook
+  const ifc5ViewCubeRef = useRef<ViewCubeHandle | null>(null);
   const {
     loadComposedObject,
     selectObject,
+    setCameraView: setIFC5CameraView,
+    setCameraDirection: setIFC5CameraDirection,
+    dragViewCube: dragIFC5ViewCube,
+    cameraRef: ifc5CameraRef,
+    isModelLoaded: ifc5ModelLoaded,
     isInitialized: viewer3DInitialized
-  } = useIFC5Viewer(ifc5ViewerContainerRef, viewer3DLoaded, handleIFC5ObjectClick);
+  } = useIFC5Viewer(
+    ifc5ViewerContainerRef,
+    viewer3DLoaded,
+    handleIFC5ObjectClick,
+    (camera) => ifc5ViewCubeRef.current?.syncFromCamera(camera),
+  );
 
   // Store selectObject in ref for use in handleIFC5NodeSelect
   useEffect(() => {
@@ -1254,12 +1266,34 @@ const Index = () => {
                   ) : (
                     <div className="h-full w-full bg-background border-l border-border overflow-hidden relative">
                       {isIFC5 ? (
-                        <div ref={ifc5ViewerContainerRef} className="graph-surface h-full w-full" />
+                        <>
+                          <div ref={ifc5ViewerContainerRef} className="graph-surface h-full w-full" />
+                          <ViewCube
+                            ref={ifc5ViewCubeRef}
+                            camera={ifc5CameraRef.current}
+                            disabled={!viewer3DInitialized}
+                            upAxis="z"
+                            onSelect={setIFC5CameraView}
+                            onDirectionChange={setIFC5CameraDirection}
+                            onDrag={dragIFC5ViewCube}
+                          />
+                          <div aria-live="polite" className="absolute left-2 top-2 z-20 rounded-md border border-border bg-card/95 px-2 py-1 text-xs text-muted-foreground">
+                            {!viewer3DInitialized
+                              ? 'Preparing 3D viewer'
+                              : ifc5ModelLoaded
+                                ? 'Model ready'
+                                : 'Loading model geometry'}
+                          </div>
+                        </>
                       ) : (
                         <Suspense fallback={<div className="flex items-center justify-center h-full text-muted-foreground">Loading 3D viewer...</div>}>
                           <Viewer3D
                             selectedNodeId={selectedNode?.id}
                             onSelectNode={(nodeId) => {
+                              if (!nodeId) {
+                                handleNodeClick(null);
+                                return;
+                              }
                               const node = parsedData?.graphData?.nodes?.find(n => n.id === nodeId);
                               if (node) {
                                 handleNodeClick(node);

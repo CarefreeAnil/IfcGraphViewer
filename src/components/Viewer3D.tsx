@@ -5,8 +5,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { AlertCircle, RotateCcw } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { useUIState } from '@/contexts/UIStateContext';
+import {
+  animateCameraToDirection,
+  animateCameraToView,
+  dragCameraForViewCube,
+  ViewCube,
+  type ViewCubeDirection,
+  type ViewCubeFace,
+  type ViewCubeHandle,
+} from './viewer/ViewCube';
 
 // Local mirror of the worker's MeshPayload shape — kept here (not imported from the
 // worker file) to prevent the bundler from pulling web-ifc WASM into the main bundle.
@@ -51,9 +60,87 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
   const framesRemainingRef = useRef(90);
   
   const [error, setError] = useState<string | null>(null);
-  const [geometryCount, setGeometryCount] = useState(0);
-  const initialCameraPositionRef = useRef(new THREE.Vector3(50, 50, 50));
-  const initialCameraTargetRef = useRef(new THREE.Vector3(0, 0, 0));
+  const [geometryLoad, setGeometryLoad] = useState<{
+    phase: 'initializing' | 'streaming' | 'ready' | 'failed';
+    items: number;
+    error?: string;
+  }>({ phase: 'initializing', items: 0 });
+  const animationFrameIdsRef = useRef<Set<number>>(new Set());
+  const renderFrameIdRef = useRef<number | null>(null);
+  const scheduleRenderRef = useRef<() => void>(() => {});
+  const viewCubeRef = useRef<ViewCubeHandle | null>(null);
+  const viewAnimationRef = useRef<(() => void) | null>(null);
+  const viewAnimationActiveRef = useRef(false);
+
+  const selectView = useCallback((face: ViewCubeFace) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+
+    viewAnimationRef.current?.();
+    controls.update();
+    viewAnimationActiveRef.current = true;
+
+    let cancelAnimation = () => {};
+    cancelAnimation = animateCameraToView(
+      camera,
+      controls,
+      face,
+      new THREE.Vector3(0, 1, 0),
+      () => {
+        viewCubeRef.current?.syncFromCamera(camera);
+        framesRemainingRef.current = Math.max(framesRemainingRef.current, 2);
+        scheduleRenderRef.current();
+      },
+      () => {
+        if (viewAnimationRef.current === cancelAnimation) {
+          viewAnimationRef.current = null;
+          viewAnimationActiveRef.current = false;
+        }
+      },
+    );
+    viewAnimationRef.current = cancelAnimation;
+  }, []);
+
+  const selectDirection = useCallback((direction: ViewCubeDirection) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+
+    viewAnimationRef.current?.();
+    controls.update();
+    viewAnimationActiveRef.current = true;
+
+    let cancelAnimation = () => {};
+    cancelAnimation = animateCameraToDirection(
+      camera,
+      controls,
+      direction,
+      new THREE.Vector3(0, 1, 0),
+      () => {
+        viewCubeRef.current?.syncFromCamera(camera);
+        framesRemainingRef.current = Math.max(framesRemainingRef.current, 2);
+        scheduleRenderRef.current();
+      },
+      () => {
+        if (viewAnimationRef.current === cancelAnimation) {
+          viewAnimationRef.current = null;
+          viewAnimationActiveRef.current = false;
+        }
+      },
+    );
+    viewAnimationRef.current = cancelAnimation;
+  }, []);
+
+  const dragViewCube = useCallback((deltaX: number, deltaY: number) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    dragCameraForViewCube(camera, controls, deltaX, deltaY);
+    viewCubeRef.current?.syncFromCamera(camera);
+    framesRemainingRef.current = Math.max(framesRemainingRef.current, 2);
+    scheduleRenderRef.current();
+  }, []);
 
   useEffect(() => {
     console.log('[Viewer3D] Mounted with ifcFileBuffer:', ifcFileBuffer ? `${ifcFileBuffer.byteLength} bytes` : 'undefined');
@@ -63,6 +150,17 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
   const workerReadyRef = useRef<boolean>(false); // true when worker has model loaded and can inspect
   const pendingInspectsRef = useRef<number[]>([]); // queue inspect IDs requested before model load
   const pendingGeometryRef = useRef<number | null>(null); // single queued getGeometry ID (only one selection active at a time)
+  const pendingWorkerRejectRef = useRef<((error: Error) => void) | null>(null);
+
+  const requestTrackedFrame = useCallback((callback: FrameRequestCallback) => {
+    let frameId = 0;
+    frameId = requestAnimationFrame((time) => {
+      animationFrameIdsRef.current.delete(frameId);
+      callback(time);
+    });
+    animationFrameIdsRef.current.add(frameId);
+    return frameId;
+  }, []);
 
   // Handle selection from other components or internal clicks
   useEffect(() => {
@@ -71,7 +169,8 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
     const scene = sceneRef.current;
 
     // --- Cleanup previous highlight overlay ---
-    framesRemainingRef.current = Math.max(framesRemainingRef.current, 60); // selection change = scene change
+    framesRemainingRef.current = Math.max(framesRemainingRef.current, 60);
+    scheduleRenderRef.current();
     if (selectedHighlightMeshRef.current && scene) {
       scene.remove(selectedHighlightMeshRef.current);
       selectedHighlightMeshRef.current.geometry.dispose();
@@ -137,13 +236,14 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
       const duration = 800;
       const startTime = Date.now();
       const step = () => {
+        if (cameraRef.current !== camera || controlsRef.current !== controls) return;
         const t = Math.min((Date.now() - startTime) / duration, 1);
         const e = 1 - Math.pow(1 - t, 3);
         camera.position.lerpVectors(startPos, targetPos, e);
         controls.target.lerpVectors(startTarget, center, e);
         controls.update();
         framesRemainingRef.current = Math.max(framesRemainingRef.current, 5);
-        if (t < 1) requestAnimationFrame(step);
+        if (t < 1) requestTrackedFrame(step);
       };
       step();
     };
@@ -185,6 +285,7 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
       const highlightMesh = new THREE.Mesh(highlightGeo, highlightMat);
       scene.add(highlightMesh);
       selectedHighlightMeshRef.current = highlightMesh;
+      scheduleRenderRef.current();
 
       ghostOtherMeshes();
 
@@ -213,35 +314,114 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
         animateCamera(center, Math.max(size.x, size.y, size.z));
       }
     }
-  }, [selectedNodeId, geometryCount]);
+  }, [selectedNodeId, geometryLoad.items, requestTrackedFrame]);
 
   useEffect(() => {
     if (!containerRef.current) return;
 
-    // Read debug flag once for shareable behavior across functions (moved to component scope)
-
-    let scene: THREE.Scene;
-    let camera: THREE.PerspectiveCamera;
-    let renderer: THREE.WebGLRenderer;
+    let cancelled = false;
+    let fitTimeoutId: number | null = null;
+    let handleClick: ((event: MouseEvent) => void) | null = null;
+    let handlePointerDown: ((event: PointerEvent) => void) | null = null;
+    let handlePointerMove: ((event: PointerEvent) => void) | null = null;
+    let handlePointerUp: (() => void) | null = null;
+    let handlePointerCancel: (() => void) | null = null;
+    let handleControlsChange: (() => void) | null = null;
+    let handleResize: (() => void) | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     let meshes: THREE.Mesh[] = [];
+
+    const cleanup = () => {
+      cancelled = true;
+      viewAnimationRef.current?.();
+      viewAnimationRef.current = null;
+      viewAnimationActiveRef.current = false;
+      if (fitTimeoutId !== null) window.clearTimeout(fitTimeoutId);
+      animationFrameIdsRef.current.forEach((frameId) => cancelAnimationFrame(frameId));
+      animationFrameIdsRef.current.clear();
+      renderFrameIdRef.current = null;
+      scheduleRenderRef.current = () => {};
+      resizeObserver?.disconnect();
+      if (handleResize) window.removeEventListener('resize', handleResize);
+
+      const renderer = rendererRef.current;
+      if (renderer) {
+        if (handleClick) renderer.domElement.removeEventListener('click', handleClick);
+        if (handlePointerDown) renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+        if (handlePointerMove) renderer.domElement.removeEventListener('pointermove', handlePointerMove);
+        if (handlePointerUp) renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+        if (handlePointerCancel) renderer.domElement.removeEventListener('pointercancel', handlePointerCancel);
+      }
+      if (handleControlsChange) controlsRef.current?.removeEventListener('change', handleControlsChange);
+
+      meshesRef.current.forEach((mesh) => {
+        mesh.geometry?.dispose();
+        const material = mesh.material;
+        if (Array.isArray(material)) material.forEach((item) => item.dispose());
+        else material.dispose();
+      });
+      meshesRef.current = [];
+      expressIdLookupRef.current.clear();
+      originalMaterialRef.current?.dispose();
+      originalMaterialRef.current = null;
+      selectedMeshRef.current = null;
+      selectedInstanceRef.current = null;
+
+      if (selectedHighlightMeshRef.current) {
+        sceneRef.current?.remove(selectedHighlightMeshRef.current);
+        selectedHighlightMeshRef.current.geometry.dispose();
+        (selectedHighlightMeshRef.current.material as THREE.Material).dispose();
+        selectedHighlightMeshRef.current = null;
+      }
+
+      sceneRef.current?.traverse((object) => {
+        if (!(object instanceof THREE.GridHelper || object instanceof THREE.AxesHelper)) return;
+        object.geometry.dispose();
+        const material = object.material;
+        if (Array.isArray(material)) material.forEach((item) => item.dispose());
+        else material.dispose();
+      });
+
+      controlsRef.current?.dispose();
+      renderer?.dispose();
+      if (renderer && containerRef.current?.contains(renderer.domElement)) {
+        containerRef.current.removeChild(renderer.domElement);
+      }
+      sceneRef.current = null;
+      cameraRef.current = null;
+      controlsRef.current = null;
+      rendererRef.current = null;
+
+      pendingWorkerRejectRef.current?.(new Error('3D viewer was unloaded'));
+      pendingWorkerRejectRef.current = null;
+      if (workerRef.current) {
+        workerRef.current.onmessage = null;
+        workerRef.current.onerror = null;
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+      workerReadyRef.current = false;
+    };
 
     const init = async () => {
       try {
+        setError(null);
+        setGeometryLoad({ phase: 'initializing', items: 0 });
         // Scene setup
-        scene = new THREE.Scene();
+        const scene = new THREE.Scene();
         scene.background = new THREE.Color(theme === 'dark' ? 0x101318 : 0xf8fafc);
         sceneRef.current = scene;
 
         // Camera setup
         const width = containerRef.current!.clientWidth;
         const height = containerRef.current!.clientHeight;
-        camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 5000);
+        const camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 5000);
         camera.position.set(50, 50, 50);
         camera.lookAt(0, 0, 0);
         cameraRef.current = camera;
 
         // Renderer setup
-        renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
         renderer.setSize(width, height);
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); // cap at 1.5× saves ~44% GPU fill vs 2×
         renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -292,63 +472,69 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
         };
         controlsRef.current = controls;
 
-        // Demand-based rendering: only call render() when framesRemainingRef > 0.
-        // Camera interactions, new geometry batches, and selection changes all bump the
-        // counter so the scene stays live for those events, then goes idle when quiet.
+        renderer.domElement.setAttribute('aria-label', '3D IFC model viewport');
+
+        const scheduleRender = () => {
+          if (cancelled || renderFrameIdRef.current !== null) return;
+          renderFrameIdRef.current = requestTrackedFrame(() => {
+            renderFrameIdRef.current = null;
+            if (cancelled) return;
+            if (!viewAnimationActiveRef.current) controls.update();
+            if (framesRemainingRef.current > 0) {
+              renderer.render(scene, camera);
+              framesRemainingRef.current--;
+            }
+            if (framesRemainingRef.current > 0) scheduleRender();
+          });
+        };
+        scheduleRenderRef.current = scheduleRender;
+
         const markDirty = (frames = 60) => {
           framesRemainingRef.current = Math.max(framesRemainingRef.current, frames);
+          scheduleRender();
         };
-        controls.addEventListener('change', () => markDirty(30)); // 30 frames covers damping tail
-
-        const animate = () => {
-          requestAnimationFrame(animate);
-          controls.update(); // always update for smooth damping
-          if (framesRemainingRef.current > 0) {
-            renderer.render(scene, camera);
-            framesRemainingRef.current--;
-          }
+        handleControlsChange = () => {
+          viewCubeRef.current?.syncFromCamera(camera);
+          markDirty(30);
         };
-        framesRemainingRef.current = 90; // render for 1.5 s on startup
-        animate();
+        controls.addEventListener('change', handleControlsChange);
+        viewCubeRef.current?.syncFromCamera(camera);
+        framesRemainingRef.current = 2;
+        scheduleRender();
 
         // Load IFC if provided
         if (ifcFileBuffer) {
           console.log('[Viewer3D] Loading IFC from buffer:', ifcFileBuffer.byteLength, 'bytes');
-          meshes = await loadIFC(scene, ifcFileBuffer);
+          meshes = await loadIFC(scene, ifcFileBuffer, () => cancelled);
+          if (cancelled) return;
           console.log('[Viewer3D] IFC first batch received, got', meshes.length, 'meshes so far');
           meshesRef.current = meshes;
 
           const fitCamera = () => {
-            const allMeshes = meshesRef.current;
-            if (allMeshes.length === 0) return;
-            const box = new THREE.Box3();
-            allMeshes.forEach(mesh => {
-              try { box.expandByObject(mesh); } catch { /* ignore geometry errors */ }
-            });
-            if (box.isEmpty()) return;
-            const size = box.getSize(new THREE.Vector3());
-            const center = box.getCenter(new THREE.Vector3());
-            const maxDim = Math.max(size.x, size.y, size.z);
-            if (maxDim === 0) return;
+            if (cancelled) return;
+            const bounds = new THREE.Box3();
+            meshesRef.current.forEach((mesh) => bounds.expandByObject(mesh));
+            if (bounds.isEmpty()) return;
+            const size = bounds.getSize(new THREE.Vector3());
+            const center = bounds.getCenter(new THREE.Vector3());
+            const maxDimension = Math.max(size.x, size.y, size.z);
+            if (maxDimension <= 0) return;
+            controls.maxDistance = maxDimension * 10;
+            controls.minDistance = Math.max(maxDimension * 0.01, 0.01);
             const fov = camera.fov * (Math.PI / 180);
-            const cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2));
-
+            const cameraDistance = Math.abs(maxDimension / 2 / Math.tan(fov / 2));
             camera.position.copy(center);
-            camera.position.z += cameraZ * 1.5;
+            camera.position.z += cameraDistance * 1.5;
             camera.lookAt(center);
             camera.updateProjectionMatrix();
-
             controls.target.copy(center);
-            controls.maxDistance = maxDim * 10;
-            controls.minDistance = maxDim * 0.1;
             controls.update();
-            initialCameraPositionRef.current.copy(camera.position);
-            initialCameraTargetRef.current.copy(controls.target);
+            markDirty(30);
           };
 
           // Fit on first batch, then re-fit after 1 s once more geometry has streamed in
           fitCamera();
-          setTimeout(fitCamera, 1000);
+          fitTimeoutId = window.setTimeout(fitCamera, 1000);
 
           console.log('[Viewer3D] Colors loaded during geometry parsing');
         } else {
@@ -358,14 +544,40 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
           const cube = new THREE.Mesh(geometry, material);
           scene.add(cube);
           meshes = [cube];
-          setGeometryCount(1);
+          meshesRef.current = meshes;
+          setGeometryLoad({ phase: 'ready', items: 1 });
         }
 
         // Add click selection
         const raycaster = new THREE.Raycaster();
         const mouse = new THREE.Vector2();
-        
-        const handleClick = (e: MouseEvent) => {
+        let pointerStart: { x: number; y: number } | null = null;
+        let pointerMoved = false;
+
+        handlePointerDown = (event) => {
+          if (event.button !== 0) return;
+          pointerStart = { x: event.clientX, y: event.clientY };
+          pointerMoved = false;
+        };
+        handlePointerMove = (event) => {
+          if (!pointerStart) return;
+          pointerMoved = pointerMoved || Math.hypot(
+            event.clientX - pointerStart.x,
+            event.clientY - pointerStart.y
+          ) > 4;
+        };
+        handlePointerUp = () => {
+          pointerStart = null;
+        };
+        handlePointerCancel = () => {
+          pointerStart = null;
+          pointerMoved = false;
+        };
+        handleClick = (e: MouseEvent) => {
+          if (pointerMoved) {
+            pointerMoved = false;
+            return;
+          }
           const rect = renderer.domElement.getBoundingClientRect();
           mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
           mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -414,10 +626,14 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
           }
         };
         
+        renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+        renderer.domElement.addEventListener('pointermove', handlePointerMove);
+        renderer.domElement.addEventListener('pointerup', handlePointerUp);
+        renderer.domElement.addEventListener('pointercancel', handlePointerCancel);
         renderer.domElement.addEventListener('click', handleClick);
 
         // Resize handler
-        const handleResize = () => {
+        handleResize = () => {
           if (!containerRef.current) return;
           const w = containerRef.current.clientWidth;
           const h = containerRef.current.clientHeight;
@@ -425,57 +641,27 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
           camera.updateProjectionMatrix();
           renderer.setSize(w, h);
           framesRemainingRef.current = Math.max(framesRemainingRef.current, 5);
+          scheduleRender();
         };
-        const resizeObserver = typeof ResizeObserver !== 'undefined'
+        resizeObserver = typeof ResizeObserver !== 'undefined'
           ? new ResizeObserver(handleResize)
           : null;
         if (containerRef.current && resizeObserver) {
           resizeObserver.observe(containerRef.current);
         }
         window.addEventListener('resize', handleResize);
-
-        return () => {
-          resizeObserver?.disconnect();
-          window.removeEventListener('resize', handleResize);
-          renderer.domElement.removeEventListener('click', handleClick);
-          meshesRef.current.forEach((mesh) => {
-            mesh.geometry?.dispose();
-            const mat = mesh.material as THREE.Material | THREE.Material[];
-            if (Array.isArray(mat)) {
-              mat.forEach((m) => m.dispose());
-            } else {
-              mat.dispose();
-            }
-          });
-          meshesRef.current = [];
-          expressIdLookupRef.current.clear();
-          // Dispose any active highlight overlay
-          if (selectedHighlightMeshRef.current) {
-            selectedHighlightMeshRef.current.geometry.dispose();
-            (selectedHighlightMeshRef.current.material as THREE.Material).dispose();
-            selectedHighlightMeshRef.current = null;
-          }
-          controls.dispose();
-          renderer.dispose();
-          if (containerRef.current?.contains(renderer.domElement)) {
-            containerRef.current.removeChild(renderer.domElement);
-          }
-          // Dispose worker and free web-ifc model if still loaded
-          try {
-            if (workerRef.current) {
-              try { workerRef.current.postMessage({ type: 'dispose' }); } catch { /* ignore */ }
-              try { workerRef.current.terminate(); } catch { /* ignore */ }
-              workerRef.current = null;
-            }
-          } catch { /* ignore cleanup errors */ }
-        };
       } catch (err) {
-        console.error('[Viewer3D] Error:', err);
-        setError(err instanceof Error ? err.message : 'Failed to initialize viewer');
+        if (!cancelled) {
+          console.error('[Viewer3D] Error:', err);
+          const message = err instanceof Error ? err.message : 'Failed to initialize viewer';
+          cleanup();
+          setError(message);
+        }
       }
     };
 
-    init();
+    void init();
+    return cleanup;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ifcFileBuffer]);
 
@@ -510,7 +696,11 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
     return undefined;
   }
 
-  const loadIFC = async (scene: THREE.Scene, buffer: ArrayBuffer): Promise<THREE.Mesh[]> => {
+  const loadIFC = async (
+    scene: THREE.Scene,
+    buffer: ArrayBuffer,
+    isCancelled: () => boolean
+  ): Promise<THREE.Mesh[]> => {
         
     const meshes: THREE.Mesh[] = [];
     let resolved = false;
@@ -522,7 +712,9 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
       );
       workerRef.current = worker;
 
+      pendingWorkerRejectRef.current = reject;
       worker.onmessage = (event: MessageEvent) => {
+        if (isCancelled()) return;
         const data = event.data as Record<string, unknown>;
         if (data?.type === 'debug') {
           // Log compact debug info from worker to help diagnose style/color mapping
@@ -533,6 +725,7 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
           // Worker indicates the model is loaded and we can now inspect
           console.log('[Viewer3D] Received modelLoaded, setting workerReadyRef to true');
           workerReadyRef.current = true;
+          setGeometryLoad((current) => ({ ...current, phase: 'streaming' }));
           // flush pending inspect requests
           if (pendingInspectsRef.current.length > 0) {
             console.log('[Viewer3D] Flushing', pendingInspectsRef.current.length, 'pending inspects');
@@ -645,30 +838,39 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
               const startTarget = controlsRef.current.target.clone();
               const dur = 800, t0 = Date.now();
               const step = () => {
+                if (isCancelled() || !cameraRef.current || !controlsRef.current) return;
                 const t = Math.min((Date.now() - t0) / dur, 1);
                 const e = 1 - Math.pow(1 - t, 3);
                 cameraRef.current!.position.lerpVectors(startPos, targetPos, e);
                 controlsRef.current!.target.lerpVectors(startTarget, center, e);
                 controlsRef.current!.update();
                 framesRemainingRef.current = Math.max(framesRemainingRef.current, 5);
-                if (t < 1) requestAnimationFrame(step);
+                if (t < 1) requestTrackedFrame(step);
               };
               step();
             }
           }
           framesRemainingRef.current = Math.max(framesRemainingRef.current, 60);
+          scheduleRenderRef.current();
           return;
         }
         const { type, meshes: payloads, error } = data as {
           type: 'batch' | 'complete' | 'error';
           meshes?: MeshPayload[];
           error?: string;
+          processedGroups?: number;
+          totalGroups?: number;
         };
 
         if (type === 'error') {
+          pendingWorkerRejectRef.current = null;
           worker.terminate();
           workerRef.current = null;
-          reject(new Error(error || 'IFC geometry worker failed'));
+          const failure = new Error(error || 'IFC geometry worker failed');
+          if (resolved) {
+            setGeometryLoad((current) => ({ ...current, phase: 'failed', error: failure.message }));
+          }
+          else reject(failure);
           return;
         }
 
@@ -814,16 +1016,22 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
             });
           }
 
-          setGeometryCount(meshes.length);
+          meshesRef.current = meshes;
           framesRemainingRef.current = Math.max(framesRemainingRef.current, 30); // ensure new geometry renders
+          scheduleRenderRef.current();
         };
 
         if (type === 'batch' && payloads) {
           appendPayloadsToScene(payloads);
-          // Resolve the promise on first batch so init() can continue (camera fit, etc.)
+          setGeometryLoad({
+            phase: 'streaming',
+            items: typeof data.processedGroups === 'number' ? data.processedGroups : meshes.length,
+          });
+          // Resolve the promise on first batch so init() can continue with viewport setup.
           // while geometry keeps streaming in the background
           if (!resolved) {
             resolved = true;
+            pendingWorkerRejectRef.current = null;
             resolve(meshes);
           }
           return;
@@ -839,6 +1047,7 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
           // Resolve if not already resolved (no batch events were emitted)
           if (!resolved) {
             resolved = true;
+            pendingWorkerRejectRef.current = null;
             resolve(meshes);
           }
 
@@ -851,14 +1060,23 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
             } catch { /* ignore */ }
           }
 
-          // Update geometry count with final total
-          setGeometryCount(meshes.length);
+          setGeometryLoad({
+            phase: 'ready',
+            items: typeof data.processedGroups === 'number' ? data.processedGroups : meshes.length,
+          });
         }
       };
 
       worker.onerror = (err) => {
+        pendingWorkerRejectRef.current = null;
         worker.terminate();
-        reject(err);
+        workerRef.current = null;
+        if (isCancelled()) return;
+        const failure = new Error(err.message || 'IFC geometry worker failed');
+        if (resolved) {
+          setGeometryLoad((current) => ({ ...current, phase: 'failed', error: failure.message }));
+        }
+        else reject(failure);
       };
 
       const transferBuffer = buffer.slice(0);
@@ -885,47 +1103,39 @@ export default function Viewer3D({ selectedNodeId, onSelectNode, ifcFileBuffer, 
 
   return (
     <div className="flex h-full w-full flex-col bg-background">
-      <div className="flex items-center justify-between border-b border-border bg-card px-4 py-2">
-        <div className="flex items-center gap-3">
-          <div className="text-sm text-muted-foreground">
-            {geometryCount > 0 ? `${geometryCount} objects loaded` : 'Initializing...'}
+      <div className="space-y-2 border-b border-border bg-card px-3 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <div aria-live="polite" className="min-w-0 text-xs text-muted-foreground">
+            {geometryLoad.phase === 'initializing' && 'Preparing 3D geometry'}
+            {geometryLoad.phase === 'streaming' && 'Streaming geometry'}
+            {geometryLoad.phase === 'ready' && 'Model ready'}
+            {geometryLoad.phase === 'failed' && 'Geometry loading failed'}
+            {geometryLoad.items > 0 && ` · ${geometryLoad.items.toLocaleString()} geometry items`}
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (containerRef.current) {
+                containerRef.current.requestFullscreen().catch(() => {});
+              }
+            }}
+            className="min-h-9 shrink-0 rounded-md border border-border bg-secondary px-2 text-xs text-secondary-foreground transition-colors hover:bg-muted"
+          >
+            Fullscreen
+          </button>
         </div>
-        <button
-          onClick={() => {
-            if (containerRef.current) {
-              containerRef.current.requestFullscreen().catch(() => {});
-            }
-          }}
-          className="rounded-md border border-border bg-secondary px-3 py-1 text-sm text-secondary-foreground transition-colors hover:bg-muted"
-        >
-          Fullscreen
-        </button>
+        {geometryLoad.error && <p role="status" className="text-xs text-destructive">{geometryLoad.error}</p>}
       </div>
 
       <div ref={containerRef} className="graph-surface relative flex-1">
-        <div className="pointer-events-none absolute right-3 top-3 z-10 flex flex-col items-end gap-2">
-          <button
-            type="button"
-            aria-label="Reset 3D camera"
-            title="Reset camera"
-            onClick={() => {
-              const camera = cameraRef.current;
-              const controls = controlsRef.current;
-              if (!camera || !controls) return;
-              camera.position.copy(initialCameraPositionRef.current);
-              controls.target.copy(initialCameraTargetRef.current);
-              controls.update();
-              framesRemainingRef.current = Math.max(framesRemainingRef.current, 30);
-            }}
-            className="pointer-events-auto flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-card/90 text-foreground shadow-lg backdrop-blur-md transition-colors hover:bg-muted focus:outline-none focus:ring-2 focus:ring-primary"
-          >
-            <RotateCcw className="h-4 w-4" />
-          </button>
-          <div className="rounded-md border border-border bg-card/80 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur-md sm:hidden">
-            Drag to rotate · pinch to zoom
-          </div>
-        </div>
+        <ViewCube
+          ref={viewCubeRef}
+          camera={cameraRef.current}
+          disabled={!cameraRef.current}
+          onSelect={selectView}
+          onDirectionChange={selectDirection}
+          onDrag={dragViewCube}
+        />
       </div>
     </div>
   );
