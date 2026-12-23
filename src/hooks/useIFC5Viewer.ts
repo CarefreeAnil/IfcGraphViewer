@@ -21,11 +21,19 @@ import {
   extractTransform,
 } from '../lib/ifc5ToGraph';
 import { useUIState } from '@/contexts/UIStateContext';
+import {
+  animateCameraToDirection,
+  animateCameraToView,
+  dragCameraForViewCube,
+  type ViewCubeDirection,
+  type ViewCubeFace,
+} from '@/components/viewer/ViewCube';
 
 export function useIFC5Viewer(
   containerRef: React.RefObject<HTMLDivElement>,
   active: boolean,
-  onObjectClick?: (path: string) => void
+  onObjectClick?: (path: string) => void,
+  onCameraChange?: (camera: THREE.PerspectiveCamera) => void,
 ) {
   const { theme } = useUIState();
   const themeRef = useRef(theme);
@@ -38,20 +46,88 @@ export function useIFC5Viewer(
   const raycastRef = useRef<THREE.Raycaster>(new THREE.Raycaster());
   const mouseRef = useRef<THREE.Vector2>(new THREE.Vector2());
   const animationIdRef = useRef<number | null>(null);
+  const focusAnimationIdsRef = useRef<Set<number>>(new Set());
   const onObjectClickRef = useRef<typeof onObjectClick>(onObjectClick);
+  const onCameraChangeRef = useRef(onCameraChange);
+  onCameraChangeRef.current = onCameraChange;
+  const viewAnimationRef = useRef<(() => void) | null>(null);
+  const viewAnimationActiveRef = useRef(false);
   const lastLoadedRootRef = useRef<ComposedObject | null>(null);
   const selectedPathRef = useRef<string | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [isInitialized, setIsInitialized] = useState(false);
+  const [isModelLoaded, setIsModelLoaded] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
 
-  // Trigger cleanup when active becomes false
-  useEffect(() => {
-    if (active === false && cleanupRef.current) {
-      cleanupRef.current();
-      cleanupRef.current = null;
-    }
-  }, [active]);
+  const requestFocusFrame = useCallback((callback: FrameRequestCallback) => {
+    let frameId = 0;
+    frameId = requestAnimationFrame((time) => {
+      focusAnimationIdsRef.current.delete(frameId);
+      callback(time);
+    });
+    focusAnimationIdsRef.current.add(frameId);
+    return frameId;
+  }, []);
+
+  const setCameraView = useCallback((face: ViewCubeFace) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+
+    viewAnimationRef.current?.();
+    controls.update();
+    viewAnimationActiveRef.current = true;
+
+    let cancelAnimation = () => {};
+    cancelAnimation = animateCameraToView(
+      camera,
+      controls,
+      face,
+      new THREE.Vector3(0, 0, 1),
+      () => onCameraChangeRef.current?.(camera),
+      () => {
+        if (viewAnimationRef.current === cancelAnimation) {
+          viewAnimationRef.current = null;
+          viewAnimationActiveRef.current = false;
+        }
+      },
+    );
+    viewAnimationRef.current = cancelAnimation;
+  }, []);
+
+  const setCameraDirection = useCallback((direction: ViewCubeDirection) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+
+    viewAnimationRef.current?.();
+    controls.update();
+    viewAnimationActiveRef.current = true;
+
+    let cancelAnimation = () => {};
+    cancelAnimation = animateCameraToDirection(
+      camera,
+      controls,
+      direction,
+      new THREE.Vector3(0, 0, 1),
+      () => onCameraChangeRef.current?.(camera),
+      () => {
+        if (viewAnimationRef.current === cancelAnimation) {
+          viewAnimationRef.current = null;
+          viewAnimationActiveRef.current = false;
+        }
+      },
+    );
+    viewAnimationRef.current = cancelAnimation;
+  }, []);
+
+  const dragViewCube = useCallback((deltaX: number, deltaY: number) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    dragCameraForViewCube(camera, controls, deltaX, deltaY);
+    onCameraChangeRef.current?.(camera);
+  }, []);
 
   // Initialize scene when active and container has size
   useEffect(() => {
@@ -61,6 +137,7 @@ export function useIFC5Viewer(
 
     let rafId: number | null = null;
     let cancelled = false;
+    let handleControlsChange: (() => void) | null = null;
 
     const tryInit = () => {
       if (cancelled) return;
@@ -105,6 +182,7 @@ export function useIFC5Viewer(
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       container.appendChild(renderer.domElement);
       rendererRef.current = renderer;
+      renderer.domElement.setAttribute('aria-label', '3D IFC model viewport');
 
       // Controls
       const controls = new OrbitControls(camera, renderer.domElement);
@@ -112,6 +190,9 @@ export function useIFC5Viewer(
       controls.dampingFactor = 0.25;
       controls.target.set(0, 0, 0);
       controlsRef.current = controls;
+      handleControlsChange = () => onCameraChangeRef.current?.(camera);
+      controls.addEventListener('change', handleControlsChange);
+      onCameraChangeRef.current?.(camera);
 
       // Lights
       const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -142,7 +223,8 @@ export function useIFC5Viewer(
       const animate = () => {
         const id = requestAnimationFrame(animate);
         animationIdRef.current = id;
-        controls.update();
+        if (!viewAnimationActiveRef.current) controls.update();
+        else onCameraChangeRef.current?.(camera);
         renderer.render(scene, camera);
       };
       animate();
@@ -174,10 +256,14 @@ export function useIFC5Viewer(
       const handlePointerUp = () => {
         pointerDownPosition = null;
       };
-
+      const handlePointerCancel = () => {
+        pointerDownPosition = null;
+        pointerMoved = false;
+      };
       renderer.domElement.addEventListener('pointerdown', handlePointerDown);
       renderer.domElement.addEventListener('pointermove', handlePointerMove);
       renderer.domElement.addEventListener('pointerup', handlePointerUp);
+      renderer.domElement.addEventListener('pointercancel', handlePointerCancel);
 
       // Handle clicks on objects
       const handleCanvasClick = (event: MouseEvent) => {
@@ -224,23 +310,31 @@ export function useIFC5Viewer(
 
       // Cleanup
       const cleanup = () => {
+        viewAnimationRef.current?.();
+        viewAnimationRef.current = null;
+        viewAnimationActiveRef.current = false;
         if (animationIdRef.current !== null) {
           cancelAnimationFrame(animationIdRef.current);
           animationIdRef.current = null;
         }
+        focusAnimationIdsRef.current.forEach((frameId) => cancelAnimationFrame(frameId));
+        focusAnimationIdsRef.current.clear();
 
         setIsInitialized(false);
+        setIsModelLoaded(false);
 
         window.removeEventListener('resize', handleResize);
+        if (handleControlsChange) controls.removeEventListener('change', handleControlsChange);
         renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
         renderer.domElement.removeEventListener('pointermove', handlePointerMove);
         renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+        renderer.domElement.removeEventListener('pointercancel', handlePointerCancel);
         renderer.domElement.removeEventListener('click', handleCanvasClick);
 
         // Dispose all geometries and materials in the scene
         if (sceneRef.current) {
           sceneRef.current.traverse((obj) => {
-            if (obj instanceof THREE.Mesh) {
+            if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
               obj.geometry?.dispose();
               const mat = obj.material;
               if (Array.isArray(mat)) {
@@ -255,6 +349,7 @@ export function useIFC5Viewer(
         if (renderer && container.contains(renderer.domElement)) {
           container.removeChild(renderer.domElement);
         }
+        controlsRef.current?.dispose();
         renderer.dispose();
 
         sceneRef.current = null;
@@ -276,7 +371,8 @@ export function useIFC5Viewer(
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
       }
-      // Cleanup is handled by the cleanup effect, not here
+      cleanupRef.current?.();
+      cleanupRef.current = null;
     };
   }, [active, containerRef]);
 
@@ -504,6 +600,7 @@ export function useIFC5Viewer(
     if (lastLoadedRootRef.current === root) {
       return;
     }
+    setIsModelLoaded(false);
     lastLoadedRootRef.current = root;
 
     // Clear previous objects (keep lights and helpers)
@@ -549,36 +646,26 @@ export function useIFC5Viewer(
     if (!modelBox.isEmpty()) {
       const center = modelBox.getCenter(new THREE.Vector3());
       const size = modelBox.getSize(new THREE.Vector3()).length();
-      
-      console.log('[loadComposedObject] Fitting camera to model', {
-        center: center.toArray(),
-        size,
-        min: modelBox.min.toArray(),
-        max: modelBox.max.toArray()
-      });
-
       const camera = cameraRef.current;
       const controls = controlsRef.current;
-
-      // Ensure size is not too small (avoid division by zero or extreme zoom)
-      const adjustedSize = Math.max(size, 1.0);
-
-      camera.position
-        .copy(center)
-        .add(new THREE.Vector3(1, 1, 1).normalize().multiplyScalar(adjustedSize * 2)); // Zoom out a bit more
-      
-      camera.near = adjustedSize / 1000;
-      camera.far = adjustedSize * 100;
-      camera.updateProjectionMatrix();
-      
-      controls.target.copy(center);
-      controls.update();
+      if (camera && controls) {
+        const adjustedSize = Math.max(size, 1.0);
+        camera.position.copy(center).add(
+          new THREE.Vector3(1, 1, 1).normalize().multiplyScalar(adjustedSize * 2)
+        );
+        camera.near = adjustedSize / 1000;
+        camera.far = adjustedSize * 100;
+        camera.updateProjectionMatrix();
+        controls.target.copy(center);
+        controls.update();
+      }
     } else {
       console.warn('[loadComposedObject] Model bounding box is empty');
     }
+    setIsModelLoaded(true);
   }, []);
 
-  const focusObject = (obj: THREE.Object3D) => {
+  const focusObject = useCallback((obj: THREE.Object3D) => {
     const camera = cameraRef.current;
     const controls = controlsRef.current;
     if (!camera || !controls) return;
@@ -605,6 +692,7 @@ export function useIFC5Viewer(
     const duration = 500;
 
     const animateFocus = (time: number) => {
+      if (cameraRef.current !== camera || controlsRef.current !== controls) return;
       const progress = Math.min((time - startTime) / duration, 1);
       const easedProgress = 1 - Math.pow(1 - progress, 3);
       camera.position.lerpVectors(startPosition, endPosition, easedProgress);
@@ -612,12 +700,12 @@ export function useIFC5Viewer(
       controls.update();
 
       if (progress < 1) {
-        requestAnimationFrame(animateFocus);
+        requestFocusFrame(animateFocus);
       }
     };
 
-    requestAnimationFrame(animateFocus);
-  };
+    requestFocusFrame(animateFocus);
+  }, [requestFocusFrame]);
 
   // Select object by path
   const selectObject = useCallback((path: string | null) => {
@@ -647,7 +735,7 @@ export function useIFC5Viewer(
       }
     }
 
-  }, []);
+  }, [focusObject]);
 
   // Restore materials changed by selection isolation.
   const restoreObjectOpacity = () => {
@@ -755,7 +843,12 @@ export function useIFC5Viewer(
   return {
     loadComposedObject,
     selectObject,
+    setCameraView,
+    setCameraDirection,
+    dragViewCube,
+    cameraRef,
     selectedPath,
+    isModelLoaded,
     objectMap: objectMapRef.current,
     isInitialized,
   };
