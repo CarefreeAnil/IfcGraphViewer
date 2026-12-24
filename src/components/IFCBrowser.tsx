@@ -355,8 +355,9 @@ function StepLineViewer({
   );
 
   return (
-    <div ref={selectedRef}>
+    <div>
       <div
+        ref={selectedRef}
         className={cn(
           'flex items-start gap-1 px-2 py-1.5 cursor-pointer transition-colors font-mono text-xs',
           'border-l-2 border-transparent hover:bg-muted/30',
@@ -720,7 +721,7 @@ export const IFCBrowser = ({ nodes, edges, selectedNodeId, onNodeSelect, metadat
   }, [sortedNodes, deferredQuery]);
 
   // CRITICAL: Virtual scrolling window - only render visible items
-  const ITEM_HEIGHT = 24; // Height of each entity row in pixels
+  const ITEM_HEIGHT = 28; // Height of each collapsed entity row in pixels
   const VISIBLE_ITEMS = 50; // Number of items to render (50 items = ~1200px)
 
   const visibleStartIndex = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - VISIBLE_ITEMS);
@@ -760,6 +761,49 @@ export const IFCBrowser = ({ nodes, edges, selectedNodeId, onNodeSelect, metadat
     }
   }, [deferredQuery]);
 
+  const scrollNodeToCenter = useCallback((nodeId: string) => {
+    const list = entityListRef.current;
+    if (!list) return;
+
+    const nodeIndex = filteredNodes.findIndex(node => node.id === nodeId);
+    if (nodeIndex < 0) return;
+
+    const targetScrollTop = nodeIndex * ITEM_HEIGHT - (list.clientHeight - ITEM_HEIGHT) / 2;
+    const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
+    const scrollPosition = Math.min(maxScrollTop, Math.max(0, targetScrollTop));
+
+    isProgrammaticScroll.current = true;
+    setScrollTop(scrollPosition);
+
+    requestAnimationFrame(() => {
+      const currentList = entityListRef.current;
+      if (currentList) {
+        currentList.scrollTop = scrollPosition;
+      }
+
+      requestAnimationFrame(() => {
+        const list = entityListRef.current;
+        const selectedRow = selectedRef.current;
+        if (list && selectedRow && selectedNodeId === nodeId) {
+          const listRect = list.getBoundingClientRect();
+          const rowRect = selectedRow.getBoundingClientRect();
+          const rowOffset = rowRect.top - listRect.top - (list.clientHeight - rowRect.height) / 2;
+          const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
+          const centeredScrollTop = Math.min(maxScrollTop, Math.max(0, list.scrollTop + rowOffset));
+          list.scrollTop = centeredScrollTop;
+          setScrollTop(centeredScrollTop);
+        }
+        setTimeout(() => { isProgrammaticScroll.current = false; }, 50);
+      });
+    });
+  }, [filteredNodes, ITEM_HEIGHT, selectedNodeId]);
+
+  useEffect(() => {
+    if (selectedNodeId) {
+      scrollNodeToCenter(selectedNodeId);
+    }
+  }, [selectedNodeId, scrollNodeToCenter]);
+
   // Handle Go to ID
   const handleGoToId = useCallback(() => {
     const id = parseInt(goToId.replace('#', ''), 10);
@@ -768,67 +812,14 @@ export const IFCBrowser = ({ nodes, edges, selectedNodeId, onNodeSelect, metadat
       if (targetNode) {
         onNodeSelect(targetNode);
         setGoToId('');
-
-        // Scroll to item
-        const nodeIndex = filteredNodes.findIndex(n => n.id === targetNode.id);
-        if (nodeIndex >= 0 && entityListRef.current) {
-          const targetScrollTop = nodeIndex * ITEM_HEIGHT;
-          const scrollPosition = Math.max(0, targetScrollTop - 300);
-
-          isProgrammaticScroll.current = true;
-          setScrollTop(scrollPosition);
-
-          requestAnimationFrame(() => {
-            if (entityListRef.current) {
-              entityListRef.current.scrollTop = scrollPosition;
-            }
-            setTimeout(() => { isProgrammaticScroll.current = false; }, 50);
-          });
+        if (targetNode.id === selectedNodeId) {
+          scrollNodeToCenter(targetNode.id);
         }
       } else {
         toast.error(`Entity #${id} not found`);
       }
     }
-  }, [goToId, nodeByExpressId, onNodeSelect, filteredNodes]);
-
-  // Handle locate selected node
-  const handleLocateSelected = useCallback(() => {
-    if (!selectedNodeId || !entityListRef.current) {
-      toast.info('No entity selected to locate');
-      return;
-    }
-
-    // Find the selected node's index in the filtered list
-    const nodeIndex = filteredNodes.findIndex(n => n.id === selectedNodeId);
-    if (nodeIndex < 0) {
-      toast.warning('Selected entity is hidden by the current search filter');
-      return;
-    }
-
-    // Calculate scroll position - position item at 150px from top
-    const OFFSET_FROM_TOP = 150;
-    const targetScrollTop = nodeIndex * ITEM_HEIGHT;
-    const scrollPosition = Math.max(0, targetScrollTop - OFFSET_FROM_TOP);
-
-    // Mark as programmatic scroll to prevent onScroll from interfering
-    isProgrammaticScroll.current = true;
-
-    // 1. Update React state immediately so virtual items render
-    setScrollTop(scrollPosition);
-
-    // 2. We must wait for React to finish rendering the virtual DOM 
-    // before we can successfully set the DOM element's scrollTop
-    requestAnimationFrame(() => {
-      if (entityListRef.current) {
-        entityListRef.current.scrollTop = scrollPosition;
-      }
-
-      // Reset flag after scroll completes
-      setTimeout(() => {
-        isProgrammaticScroll.current = false;
-      }, 50);
-    });
-  }, [selectedNodeId, filteredNodes, ITEM_HEIGHT]);
+  }, [goToId, nodeByExpressId, onNodeSelect, selectedNodeId, scrollNodeToCenter]);
 
   return (
     <div className="h-full flex flex-col bg-background">
@@ -836,7 +827,7 @@ export const IFCBrowser = ({ nodes, edges, selectedNodeId, onNodeSelect, metadat
       <div className="p-3 border-b border-border space-y-2">
         <h2 className="text-sm font-semibold text-foreground">IFC Browser</h2>
 
-        {/* Search, Go to ID, and Locate */}
+        {/* Search and Go to ID */}
         <div className="flex gap-2">
           <div className="flex-1 relative">
             <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
@@ -861,16 +852,6 @@ export const IFCBrowser = ({ nodes, edges, selectedNodeId, onNodeSelect, metadat
             />
             <Button size="sm" variant="outline" onClick={handleGoToId} className="h-8 px-2" title="Go to Express ID">
               <Hash className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              size="sm"
-              variant={selectedNodeId ? "default" : "outline"}
-              onClick={handleLocateSelected}
-              className="h-8 px-3 ml-1"
-              disabled={!selectedNodeId}
-              title="Locate selected entity"
-            >
-              Locate
             </Button>
           </div>
         </div>
